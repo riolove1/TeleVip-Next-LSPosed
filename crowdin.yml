@@ -1,0 +1,6 @@
+preserve_hierarchy: true
+
+files:
+  - source: /app/src/main/assets/lang/en.json
+    translation: /app/src/main/assets/lang/%two_letters_code%.json
+    type: json
