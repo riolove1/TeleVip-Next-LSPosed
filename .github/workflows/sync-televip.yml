@@ -1,0 +1,73 @@
+name: Sync TeleVip Next source strings
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '22 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-televip-source
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'riolove1/TeleVip-Next-LSPosed' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Crowdin branch
+        uses: actions/checkout@v6
+        with:
+          ref: crowdin-televip
+
+      - name: Download upstream strings
+        run: |
+          SOURCE="app/src/main/assets/lang/en.json"
+
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/doandat943/TeleVip-Next-LSPosed/main/$SOURCE" \
+            -o "$SOURCE"
+
+          python3 <<'PY'
+          import json
+          from pathlib import Path
+
+          def unique_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError(f"Duplicate key: {key}")
+                  result[key] = value
+              return result
+
+          path = Path("app/src/main/assets/lang/en.json")
+          data = json.loads(
+              path.read_text(encoding="utf-8"),
+              object_pairs_hook=unique_keys
+          )
+
+          assert isinstance(data, dict) and data
+          assert all(isinstance(v, str) for v in data.values())
+
+          print("JSON validation passed.")
+          print(f"Source strings: {len(data)}")
+          PY
+
+      - name: Commit and push changes
+        run: |
+          SOURCE="app/src/main/assets/lang/en.json"
+
+          if git diff --quiet -- "$SOURCE"; then
+            echo "No changes found."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$SOURCE"
+          git commit -m "chore: Sync upstream TeleVip source strings"
+          git push origin HEAD:crowdin-televip
