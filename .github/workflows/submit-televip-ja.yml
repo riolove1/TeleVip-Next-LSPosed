@@ -1,310 +1,310 @@
 name: Submit TeleVip Japanese translations
 
 on:
-workflow_dispatch:
-inputs:
-publish:
-description: 'Create or update pull request'
-type: boolean
-default: false
-schedule:
-- cron: '53 * * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create or update pull request'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '53 * * * *'
 
 permissions:
-contents: write
+  contents: write
 
 concurrency:
-group: submit-televip-ja
-cancel-in-progress: false
+  group: submit-televip-ja
+  cancel-in-progress: false
 
 jobs:
-submit:
-if: github.repository == 'riolove1/TeleVip-Next-LSPosed' && github.ref == 'refs/heads/main'
-runs-on: ubuntu-latest
+  submit:
+    if: github.repository == 'riolove1/TeleVip-Next-LSPosed' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
 
-steps:  
-  - name: Checkout  
-    uses: actions/checkout@v6  
-    with:  
-      fetch-depth: 0  
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
-  - name: Validate and submit translations  
-    env:  
-      GH_TOKEN: ${{ secrets.PR_TOKEN }}  
-      PUBLISH: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'schedule' && vars.TELEVIP_AUTO_PR == 'true') }}  
-    run: |  
-      python3 <<'PY'  
-      import json  
-      import os  
-      import re  
-      import subprocess  
+      - name: Validate and submit translations
+        env:
+          GH_TOKEN: ${{ secrets.PR_TOKEN }}
+          PUBLISH: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'schedule' && vars.TELEVIP_AUTO_PR == 'true') }}
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
 
-      UPSTREAM = "doandat943/TeleVip-Next-LSPosed"  
-      FORK = "riolove1/TeleVip-Next-LSPosed"  
-      PR_BRANCH = "pr-televip-ja"  
-      STATE_BRANCH = "state-televip-ja"  
-      EN = "app/src/main/assets/lang/en.json"  
-      JA = "app/src/main/assets/lang/ja.json"  
-      TITLE = "chore(i18n): update Japanese (ja) localization"  
+          UPSTREAM = "doandat943/TeleVip-Next-LSPosed"
+          FORK = "riolove1/TeleVip-Next-LSPosed"
+          PR_BRANCH = "pr-televip-ja"
+          STATE_BRANCH = "state-televip-ja"
+          EN = "app/src/main/assets/lang/en.json"
+          JA = "app/src/main/assets/lang/ja.json"
+          TITLE = "chore(i18n): update Japanese (ja) localization"
 
-      def command(*args, data=None):  
-          return subprocess.check_output(  
-              args, input=data, text=True  
-          ).strip()  
+          def command(*args, data=None):
+              return subprocess.check_output(
+                  args, input=data, text=True
+              ).strip()
 
-      def git(*args, data=None):  
-          return command("git", *args, data=data)  
+          def git(*args, data=None):
+              return command("git", *args, data=data)
 
-      def fetch(remote, branch, optional=False):  
-          ref = f"refs/heads/{branch}"  
-          if optional and not git(  
-              "ls-remote", "--heads", remote, ref  
-          ):  
-              return None  
-          git("fetch", "--no-tags", remote, ref)  
-          return git("rev-parse", "FETCH_HEAD")  
+          def fetch(remote, branch, optional=False):
+              ref = f"refs/heads/{branch}"
+              if optional and not git(
+                  "ls-remote", "--heads", remote, ref
+              ):
+                  return None
+              git("fetch", "--no-tags", remote, ref)
+              return git("rev-parse", "FETCH_HEAD")
 
-      def unique_keys(pairs):  
-          result = {}  
-          for key, value in pairs:  
-              if key in result:  
-                  raise ValueError(f"Duplicate key: {key}")  
-              result[key] = value  
-          return result  
+          def unique_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError(f"Duplicate key: {key}")
+                  result[key] = value
+              return result
 
-      def read_json(ref, path):  
-          data = json.loads(  
-              git("show", f"{ref}:{path}"),  
-              object_pairs_hook=unique_keys  
-          )  
-          assert isinstance(data, dict)  
-          assert all(isinstance(v, str) for v in data.values())  
-          return data  
+          def read_json(ref, path):
+              data = json.loads(
+                  git("show", f"{ref}:{path}"),
+                  object_pairs_hook=unique_keys
+              )
+              assert isinstance(data, dict)
+              assert all(isinstance(v, str) for v in data.values())
+              return data
 
-      def prs(status, head=None):  
-          args = [  
-              "gh", "api", "--paginate", "--slurp",  
-              "-X", "GET", f"repos/{UPSTREAM}/pulls",  
-              "-f", f"state={status}",  
-              "-f", "base=main",  
-              "-f", "sort=created",  
-              "-f", "direction=desc",  
-              "-f", "per_page=100"  
-          ]  
-          if head:  
-              args += ["-f", f"head={head}"]  
-          return [  
-              p for page in json.loads(command(*args))  
-              for p in page  
-          ]  
+          def prs(status, head=None):
+              args = [
+                  "gh", "api", "--paginate", "--slurp",
+                  "-X", "GET", f"repos/{UPSTREAM}/pulls",
+                  "-f", f"state={status}",
+                  "-f", "base=main",
+                  "-f", "sort=created",
+                  "-f", "direction=desc",
+                  "-f", "per_page=100"
+              ]
+              if head:
+                  args += ["-f", f"head={head}"]
+              return [
+                  p for page in json.loads(command(*args))
+                  for p in page
+              ]
 
-      for pr in prs("open"):  
-          repo = pr["head"].get("repo") or {}  
-          if (  
-              repo.get("full_name", "").lower() == FORK.lower()  
-              and pr["head"]["ref"] != PR_BRANCH  
-          ):  
-              print(f"Another PR is open: {pr['number']}")  
-              raise SystemExit(0)  
+          for pr in prs("open"):
+              repo = pr["head"].get("repo") or {}
+              if (
+                  repo.get("full_name", "").lower() == FORK.lower()
+                  and pr["head"]["ref"] != PR_BRANCH
+              ):
+                  print(f"Another PR is open: {pr['number']}")
+                  raise SystemExit(0)
 
-      history = prs("all", f"riolove1:{PR_BRANCH}")  
-      latest = history[0] if history else None  
+          history = prs("all", f"riolove1:{PR_BRANCH}")
+          latest = history[0] if history else None
 
-      if latest and latest["state"] == "closed" and not latest["merged_at"]:  
-          print("Previous PR was closed without merging.")  
-          raise SystemExit(0)  
+          if latest and latest["state"] == "closed" and not latest["merged_at"]:
+              print("Previous PR was closed without merging.")
+              raise SystemExit(0)
 
-      opened = latest if latest and latest["state"] == "open" else None  
-      merged = next((p for p in history if p["merged_at"]), None)  
+          opened = latest if latest and latest["state"] == "open" else None
+          merged = next((p for p in history if p["merged_at"]), None)
 
-      base = fetch(f"https://github.com/{UPSTREAM}.git", "main")  
-      source = fetch("origin", "crowdin-televip")  
-      export = fetch("origin", "l10n_crowdin-televip", True)  
-      state = fetch("origin", STATE_BRANCH, True)  
-      old = fetch("origin", PR_BRANCH, True)  
+          base = fetch(f"https://github.com/{UPSTREAM}.git", "main")
+          source = fetch("origin", "crowdin-televip")
+          export = fetch("origin", "l10n_crowdin-televip", True)
+          state = fetch("origin", STATE_BRANCH, True)
+          old = fetch("origin", PR_BRANCH, True)
 
-      if not export:  
-          print("No Crowdin output yet.")  
-          raise SystemExit(0)  
+          if not export:
+              print("No Crowdin output yet.")
+              raise SystemExit(0)
 
-      en = read_json(base, EN)  
-      upstream = read_json(base, JA)  
-      crowdin = read_json(export, JA)  
+          en = read_json(base, EN)
+          upstream = read_json(base, JA)
+          crowdin = read_json(export, JA)
 
-      if en != read_json(export, EN):  
-          print("Waiting for Crowdin source synchronization.")  
-          raise SystemExit(0)  
+          if en != read_json(export, EN):
+              print("Waiting for Crowdin source synchronization.")
+              raise SystemExit(0)
 
-      def snapshot(head):  
-          if not state:  
-              return None  
-          ref = git(  
-              "log", "-1", "--format=%H",  
-              "--fixed-strings",  
-              f"--grep=Snapshot {head}", state  
-          )  
-          if not ref:  
-              return None  
-          return json.loads(git("show", f"{ref}:baseline.json"))  
+          def snapshot(head):
+              if not state:
+                  return None
+              ref = git(
+                  "log", "-1", "--format=%H",
+                  "--fixed-strings",
+                  f"--grep=Snapshot {head}", state
+              )
+              if not ref:
+                  return None
+              return json.loads(git("show", f"{ref}:baseline.json"))
 
-      if merged:  
-          saved = snapshot(merged["head"]["sha"])  
-          if not saved:  
-              raise ValueError("Previous translation snapshot missing.")  
-          old_c = saved["crowdin"]  
-          old_u = saved["upstream"]  
-      else:  
-          seed = git("merge-base", base, source)  
-          old_c = read_json(seed, JA)  
-          old_u = dict(old_c)  
+          if merged:
+              saved = snapshot(merged["head"]["sha"])
+              if not saved:
+                  raise ValueError("Previous translation snapshot missing.")
+              old_c = saved["crowdin"]
+              old_u = saved["upstream"]
+          else:
+              seed = git("merge-base", base, source)
+              old_c = read_json(seed, JA)
+              old_u = dict(old_c)
 
-      if old and not snapshot(old):  
-          raise ValueError("PR branch contains untracked changes.")  
+          if old and not snapshot(old):
+              raise ValueError("PR branch contains untracked changes.")
 
-      if opened and old != opened["head"]["sha"]:  
-          raise ValueError("PR branch changed externally.")  
+          if opened and old != opened["head"]["sha"]:
+              raise ValueError("PR branch changed externally.")
 
-      def tokens(value):  
-          return re.findall(  
-              r"%%|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdfxXocbBhHeEgGaA%n]",  
-              value  
-          )  
+          def tokens(value):
+              return re.findall(
+                  r"%%|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdfxXocbBhHeEgGaA%n]",
+                  value
+              )
 
-      result = dict(upstream)  
-      next_c = dict(old_c)  
-      next_u = dict(old_u)  
+          result = dict(upstream)
+          next_c = dict(old_c)
+          next_u = dict(old_u)
 
-      added = 0  
-      updated = 0  
-      skipped = 0  
+          added = 0
+          updated = 0
+          skipped = 0
 
-      for key, original in en.items():  
-          value = crowdin.get(key)  
-          current = upstream.get(key)  
+          for key, original in en.items():
+              value = crowdin.get(key)
+              current = upstream.get(key)
 
-          if not isinstance(value, str) or not value.strip():  
-              continue  
+              if not isinstance(value, str) or not value.strip():
+                  continue
 
-          if value == current:  
-              next_c[key] = value  
-              next_u[key] = value  
-              continue  
+              if value == current:
+                  next_c[key] = value
+                  next_u[key] = value
+                  continue
 
-          if value == old_c.get(key) or value == original:  
-              continue  
+              if value == old_c.get(key) or value == original:
+                  continue
 
-          if current != old_u.get(key):  
-              print(f"Skipped upstream conflict: {key}")  
-              skipped += 1  
-              continue  
+              if current != old_u.get(key):
+                  print(f"Skipped upstream conflict: {key}")
+                  skipped += 1
+                  continue
 
-          if tokens(value) != tokens(original):  
-              print(f"Skipped placeholder mismatch: {key}")  
-              skipped += 1  
-              continue  
+              if tokens(value) != tokens(original):
+                  print(f"Skipped placeholder mismatch: {key}")
+                  skipped += 1
+                  continue
 
-          result[key] = value  
-          next_c[key] = value  
-          next_u[key] = value  
+              result[key] = value
+              next_c[key] = value
+              next_u[key] = value
 
-          if key in upstream:  
-              updated += 1  
-              print(f"Updated: {key}")  
-          else:  
-              added += 1  
-              print(f"Added: {key}")  
+              if key in upstream:
+                  updated += 1
+                  print(f"Updated: {key}")
+              else:
+                  added += 1
+                  print(f"Added: {key}")
 
-      assert upstream.keys() <= result.keys()  
-      output = json.dumps(  
-          result, ensure_ascii=False, indent=2  
-      ) + "\n"  
-      assert json.loads(output) == result  
+          assert upstream.keys() <= result.keys()
+          output = json.dumps(
+              result, ensure_ascii=False, indent=2
+          ) + "\n"
+          assert json.loads(output) == result
 
-      print("JSON validation passed.")  
-      print(f"Added: {added}")  
-      print(f"Updated: {updated}")  
-      print(f"Skipped: {skipped}")  
+          print("JSON validation passed.")
+          print(f"Added: {added}")
+          print(f"Updated: {updated}")
+          print(f"Skipped: {skipped}")
 
-      if result == upstream and not opened:  
-          print("No translation changes.")  
-          raise SystemExit(0)  
+          if result == upstream and not opened:
+              print("No translation changes.")
+              raise SystemExit(0)
 
-      if os.environ.get("PUBLISH") != "true":  
-          print("Dry run: no changes pushed.")  
-          raise SystemExit(0)  
+          if os.environ.get("PUBLISH") != "true":
+              print("Dry run: no changes pushed.")
+              raise SystemExit(0)
 
-      git("config", "user.name", "github-actions[bot]")  
-      git("config", "user.email",  
-          "41898282+github-actions[bot]@users.noreply.github.com")  
+          git("config", "user.name", "github-actions[bot]")
+          git("config", "user.email",
+              "41898282+github-actions[bot]@users.noreply.github.com")
 
-      git("read-tree", base)  
+          git("read-tree", base)
 
-      if result != upstream:  
-          blob = git("hash-object", "-w", "--stdin", data=output)  
-          git("update-index", "--cacheinfo", f"100644,{blob},{JA}")  
+          if result != upstream:
+              blob = git("hash-object", "-w", "--stdin", data=output)
+              git("update-index", "--cacheinfo", f"100644,{blob},{JA}")
 
-      tree = git("write-tree")  
+          tree = git("write-tree")
 
-      reuse = old and (  
-          opened or not latest or old != latest["head"]["sha"]  
-      )  
+          reuse = old and (
+              opened or not latest or old != latest["head"]["sha"]
+          )
 
-      if reuse:  
-          parents = ["-p", old]  
-          ancestor = subprocess.run([  
-              "git", "merge-base", "--is-ancestor", base, old  
-          ]).returncode == 0  
+          if reuse:
+              parents = ["-p", old]
+              ancestor = subprocess.run([
+                  "git", "merge-base", "--is-ancestor", base, old
+              ]).returncode == 0
 
-          if not ancestor:  
-              parents += ["-p", base]  
+              if not ancestor:
+                  parents += ["-p", base]
 
-          if ancestor and git("rev-parse", f"{old}^{{tree}}") == tree:  
-              head = old  
-          else:  
-              head = git("commit-tree", tree, *parents, "-m", TITLE)  
-      else:  
-          head = git("commit-tree", tree, "-p", base, "-m", TITLE)  
+              if ancestor and git("rev-parse", f"{old}^{{tree}}") == tree:
+                  head = old
+              else:
+                  head = git("commit-tree", tree, *parents, "-m", TITLE)
+          else:
+              head = git("commit-tree", tree, "-p", base, "-m", TITLE)
 
-      changed_files = git("diff", "--name-only", base, head).splitlines()  
-      assert set(changed_files) <= {JA}  
+          changed_files = git("diff", "--name-only", base, head).splitlines()
+          assert set(changed_files) <= {JA}
 
-      if head != old:  
-          record = json.dumps({  
-              "crowdin": next_c,  
-              "upstream": next_u  
-          }, ensure_ascii=False)  
+          if head != old:
+              record = json.dumps({
+                  "crowdin": next_c,
+                  "upstream": next_u
+              }, ensure_ascii=False)
 
-          blob = git("hash-object", "-w", "--stdin", data=record)  
-          state_tree = git(  
-              "mktree", data=f"100644 blob {blob}\tbaseline.json\n"  
-          )  
+              blob = git("hash-object", "-w", "--stdin", data=record)
+              state_tree = git(
+                  "mktree", data=f"100644 blob {blob}\tbaseline.json\n"
+              )
 
-          parents = ["-p", state] if state else []  
-          state_head = git(  
-              "commit-tree", state_tree, *parents,  
-              "-m", f"Snapshot {head}"  
-          )  
+              parents = ["-p", state] if state else []
+              state_head = git(
+                  "commit-tree", state_tree, *parents,
+                  "-m", f"Snapshot {head}"
+              )
 
-          git(  
-              "push", "--atomic",  
-              f"--force-with-lease=refs/heads/{PR_BRANCH}:{old or ''}",  
-              f"--force-with-lease=refs/heads/{STATE_BRANCH}:{state or ''}",  
-              "origin",  
-              f"{head}:refs/heads/{PR_BRANCH}",  
-              f"{state_head}:refs/heads/{STATE_BRANCH}"  
-          )  
+              git(
+                  "push", "--atomic",
+                  f"--force-with-lease=refs/heads/{PR_BRANCH}:{old or ''}",
+                  f"--force-with-lease=refs/heads/{STATE_BRANCH}:{state or ''}",
+                  "origin",
+                  f"{head}:refs/heads/{PR_BRANCH}",
+                  f"{state_head}:refs/heads/{STATE_BRANCH}"
+              )
 
-      if opened:  
-          print(f"Existing PR updated: {opened['html_url']}")  
-      else:  
-          print(command(  
-              "gh", "pr", "create",  
-              "--repo", UPSTREAM,  
-              "--base", "main",  
-              "--head", f"riolove1:{PR_BRANCH}",  
-              "--title", TITLE,  
-              "--body",  
-              "Updated Japanese translations via Crowdin. "  
-              "This pull request is synchronized automatically."  
-          ))  
-      PY
+          if opened:
+              print(f"Existing PR updated: {opened['html_url']}")
+          else:
+              print(command(
+                  "gh", "pr", "create",
+                  "--repo", UPSTREAM,
+                  "--base", "main",
+                  "--head", f"riolove1:{PR_BRANCH}",
+                  "--title", TITLE,
+                  "--body",
+                  "Updated Japanese translations via Crowdin. "
+                  "This pull request is synchronized automatically."
+              ))
+          PY
