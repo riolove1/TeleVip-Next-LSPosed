@@ -98,14 +98,26 @@ jobs:
                   for p in page
               ]
 
-          for pr in prs("open"):
-              repo = pr["head"].get("repo") or {}
-              if (
-                  repo.get("full_name", "").lower() == FORK.lower()
-                  and pr["head"]["ref"] != PR_BRANCH
-              ):
-                  print(f"Another PR is open: {pr['number']}")
-                  raise SystemExit(0)
+          def reject_other_open_prs():
+              for pr in prs("open"):
+                  repo = pr["head"].get("repo") or {}
+                  if (
+                      repo.get("full_name", "").lower() == FORK.lower()
+                      and pr["head"]["ref"] != PR_BRANCH
+                  ):
+                      print(f"Another PR is open: {pr['number']}")
+                      raise SystemExit(0)
+
+          def pr_identity(pr):
+              if pr is None:
+                  return None
+              return (pr["number"], pr["state"], pr["merged_at"], pr["head"]["sha"])
+
+          def remote_sha(remote, branch):
+              value = git("ls-remote", "--heads", remote, f"refs/heads/{branch}")
+              return value.split()[0] if value else None
+
+          reject_other_open_prs()
 
           history = prs("all", f"riolove1:{PR_BRANCH}")
           latest = history[0] if history else None
@@ -320,8 +332,10 @@ jobs:
           print(f"Upstream conflicts resolved: {conflicts_resolved}")
           print(f"Skipped: {skipped}")
 
-          if result == upstream and not opened:
-              print("No translation changes.")
+          if result == upstream:
+              print("No translation changes to submit.")
+              if opened:
+                  print("An existing PR is open; review it manually rather than pushing an empty update.")
               raise SystemExit(0)
 
           if os.environ.get("PUBLISH") != "true":
@@ -332,13 +346,62 @@ jobs:
           git("config", "user.email",
               "41898282+github-actions[bot]@users.noreply.github.com")
 
+          def ensure_fresh(expected_pr, expected_state):
+              # Recheck all input branches, PR state and output refs before publication.
+              for remote, branch, expected in [
+                  (f"https://github.com/{UPSTREAM}.git", "main", base),
+                  ("origin", "crowdin-televip", source),
+                  ("origin", "l10n_crowdin-televip", export),
+                  ("origin", PR_BRANCH, expected_pr),
+                  ("origin", STATE_BRANCH, expected_state),
+              ]:
+                  if remote_sha(remote, branch) != expected:
+                      print(f"Branch changed during preparation: {branch}; retry on the next run.")
+                      raise SystemExit(0)
+              reject_other_open_prs()
+              current_history = prs("all", f"riolove1:{PR_BRANCH}")
+              current_latest = current_history[0] if current_history else None
+              if pr_identity(current_latest) != pr_identity(latest):
+                  print("Upstream PR changed during preparation; retry on the next run.")
+                  raise SystemExit(0)
+
+          def effective_merge_matches(base, old, tree, result):
+              # Compare the effective merge result, not the old commit's entire tree.
+              merge = subprocess.run(
+                  ["git", "merge-tree", "--write-tree", "--name-only",
+                   "--no-messages", base, old],
+                  capture_output=True, text=True
+              )
+              if merge.returncode not in (0, 1):
+                  raise ValueError("Could not simulate existing PR merge: " + merge.stderr.strip())
+              lines = merge.stdout.splitlines()
+              if not lines:
+                  raise ValueError("Merge simulation returned no tree.")
+              merged_tree = lines[0]
+              git("cat-file", "-e", f"{merged_tree}^{{tree}}")
+              if merge.returncode == 1 and set(lines[1:]) != {JA}:
+                  raise ValueError("Merge conflicts outside the Japanese JSON.")
+              outside = set(git(
+                  "diff", "--name-only", "--no-renames", merged_tree, tree
+              ).splitlines()) - {JA}
+              if outside:
+                  raise ValueError("Existing PR merge differs outside the Japanese JSON.")
+              if merge.returncode == 1:
+                  print("Japanese JSON merge conflict; preparing validated update.")
+                  return False
+              # JSON formatting alone must not cause redundant translation commits.
+              return read_json(merged_tree, JA) == result
+
           git("read-tree", base)
-
-          if result != upstream:
-              blob = git("hash-object", "-w", "--stdin", data=output)
-              git("update-index", "--cacheinfo", f"100644,{blob},{JA}")
-
+          blob = git("hash-object", "-w", "--stdin", data=output)
+          mode = git("ls-tree", base, "--", JA).split()[0]
+          assert mode == "100644", "Unexpected Japanese JSON file mode"
+          git("update-index", "--cacheinfo", f"{mode},{blob},{JA}")
           tree = git("write-tree")
+
+          if opened and effective_merge_matches(base, old, tree, result):
+              print("Existing PR already produces the desired merge result; no push needed.")
+              raise SystemExit(0)
 
           reuse = old and (
               opened or not latest or old != latest["head"]["sha"]
@@ -360,9 +423,13 @@ jobs:
           else:
               head = git("commit-tree", tree, "-p", base, "-m", TITLE)
 
-          changed_files = git("diff", "--name-only", base, head).splitlines()
-          assert set(changed_files) <= {JA}
+          changed_files = git("diff", "--name-only", "--no-renames", base, head).splitlines()
+          assert set(changed_files) == {JA}, "Expected only the Japanese JSON to change"
+          pr_files = git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines()
+          assert set(pr_files) == {JA}, "Unexpected files in PR diff"
 
+          ensure_fresh(old, state)
+          state_head = state
           if head != old:
               record = json.dumps({
                   "crowdin": next_c,
@@ -392,6 +459,8 @@ jobs:
           if opened:
               print(f"Existing PR updated: {opened['html_url']}")
           else:
+              # A stale candidate must not create a new PR after the atomic push.
+              ensure_fresh(head, state_head)
               print(command(
                   "gh", "pr", "create",
                   "--repo", UPSTREAM,

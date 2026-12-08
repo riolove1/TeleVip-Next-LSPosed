@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-televip-source
+  group: submit-televip-ja
   cancel-in-progress: false
 
 jobs:

@@ -1,0 +1,49 @@
+name: Dispatch TeleVip translations on Crowdin sync
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [crowdin-televip]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Create or update upstream pull request (unchecked = preview only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    # Accept only our own Crowdin PR, or a manual dispatch on main.
+    if: >-
+      github.repository == 'riolove1/TeleVip-Next-LSPosed' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request_target' &&
+      github.event.pull_request.base.repo.id == 1480130574 &&
+      github.event.pull_request.base.ref == 'crowdin-televip' &&
+      github.event.pull_request.head.repo.id == 1480130574 &&
+      github.event.pull_request.head.ref == 'l10n_crowdin-televip'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # No checkout, PR code, artifacts, caches, or personal access tokens.
+      - name: Dispatch trusted submission workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ (github.event_name == 'pull_request_target' && vars.TELEVIP_AUTO_PR == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+        run: |
+          set -euo pipefail
+          case "$PUBLISH" in
+            true|false) ;;
+            *) echo 'Unexpected publish value'; exit 1 ;;
+          esac
+          gh workflow run submit-televip-ja.yml \
+            --repo riolove1/TeleVip-Next-LSPosed \
+            --ref main \
+            -f "publish=$PUBLISH"
+          echo "Submission workflow dispatched (publish=$PUBLISH)."
