@@ -131,9 +131,56 @@ jobs:
           upstream = read_json(base, JA)
           crowdin = read_json(export, JA)
 
-          if en != read_json(export, EN):
-              print("Waiting for Crowdin source synchronization.")
-              raise SystemExit(0)
+          def select_source_snapshot(crowdin, catalogs):
+              if not catalogs:
+                  raise ValueError("No Crowdin source revision available for this export.")
+              for ref, catalog in catalogs:
+                  if catalog.keys() == crowdin.keys():
+                      return ref, catalog, True
+
+              # A partial export may not have the same key set as any source
+              # revision. Only trust keys whose original is stable in history.
+              ref, newest = catalogs[0]
+              stable = {key: newest[key] for key in crowdin if key in newest}
+              for _, catalog in catalogs[1:]:
+                  stable = {
+                      key: value for key, value in stable.items()
+                      if key not in catalog or catalog[key] == value
+                  }
+              return ref, stable, False
+
+          def source_for_export(source, export, crowdin):
+              # Crowdin only updates ja.json on its output branch, so en.json
+              # on that branch may be much older than the actual translation.
+              export_change = git(
+                  "log", "-1", "--first-parent", "--format=%H", export, "--", JA
+              )
+              if not export_change:
+                  raise ValueError("Crowdin translation history missing.")
+              exported_at = git("show", "-s", "--format=%cI", export_change)
+              revisions = git(
+                  "log", "--first-parent", "--format=%H",
+                  f"--before={exported_at}", source, "--", EN
+              ).splitlines()
+              if not revisions:
+                  raise ValueError("No Crowdin source revision available for this export.")
+              catalogs = []
+              for ref in revisions:
+                  catalog = read_json(ref, EN)
+                  catalogs.append((ref, catalog))
+                  if catalog.keys() == crowdin.keys():
+                      break
+              return select_source_snapshot(crowdin, catalogs)
+
+          source_ref, crowdin_en, exact_source = source_for_export(
+              source, export, crowdin
+          )
+          print(f"Crowdin source snapshot: {source_ref}")
+          print(f"Source key set matches export: {exact_source}")
+          print(f"Verified source strings: {len(crowdin_en)}")
+          print(f"Latest upstream strings: {len(en)}")
+          if not exact_source:
+              print("Partial export: using only stable source strings.")
 
           def snapshot(head):
               if not state:
@@ -164,11 +211,47 @@ jobs:
           if opened and old != opened["head"]["sha"]:
               raise ValueError("PR branch changed externally.")
 
-          def tokens(value):
-              return re.findall(
-                  r"%%|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdfxXocbBhHeEgGaA%n]",
+          def placeholder_signature(value):
+              parts = re.findall(
+                  r"%(?:\d+\$)?[-#+ 0,(<]*\d*(?:\.\d+)?(?:[tT][a-zA-Z]|[bBhHsScCdoxXeEfgGaA%n])",
                   value
               )
+              # Relative arguments depend on the previous argument.
+              if any("<" in part for part in parts):
+                  return tuple(parts), ()
+              # Explicitly numbered placeholders may be reordered; ordinary
+              # placeholders must retain their order, type and multiplicity.
+              numbered = [part for part in parts if re.match(r"%\d+\$", part)]
+              sequential = [part for part in parts if not re.match(r"%\d+\$", part)]
+              return tuple(sequential), tuple(sorted(numbered))
+
+          def decision(key, original, value, current, crowdin_en, old_c, old_u):
+              if not isinstance(value, str) or not value.strip():
+                  return "missing"
+              if crowdin_en.get(key) != original:
+                  return "source_changed"
+              if value == current:
+                  return "same"
+              if value == old_c.get(key) or value == original:
+                  return "unchanged_crowdin"
+              if placeholder_signature(value) != placeholder_signature(original):
+                  return "placeholder_mismatch"
+              if current != old_u.get(key):
+                  return "prefer_crowdin"
+              return "update"
+
+          # Guard against regressions even during scheduled runs.
+          assert placeholder_signature("%1$s on %2$s") == placeholder_signature("%2$s %1$s")
+          assert placeholder_signature("%s %d") != placeholder_signature("%d %s")
+          assert placeholder_signature("%1$s %2$s") != placeholder_signature("%1$s")
+          assert placeholder_signature("%1$s") != placeholder_signature("%1$d")
+          assert placeholder_signature("%1$s %1$s") != placeholder_signature("%1$s")
+          assert decision("k", "en", "new ja", "upstream ja",
+                          {"k": "en"}, {"k": "old ja"}, {"k": "old ja"}) == "prefer_crowdin"
+          assert decision("k", "en", "old ja", "upstream ja",
+                          {"k": "en"}, {"k": "old ja"}, {"k": "old ja"}) == "unchanged_crowdin"
+          assert decision("k", "new en", "new ja", "upstream ja",
+                          {"k": "old en"}, {}, {}) == "source_changed"
 
           result = dict(upstream)
           next_c = dict(old_c)
@@ -176,32 +259,43 @@ jobs:
 
           added = 0
           updated = 0
-          skipped = 0
+          conflicts_resolved = 0
+          removed_keys = sorted(crowdin.keys() - en.keys())
+          skipped = len(removed_keys)
+          for key in removed_keys:
+              print(f"Skipped removed source: {key}")
 
           for key, original in en.items():
               value = crowdin.get(key)
               current = upstream.get(key)
+              action = decision(
+                  key, original, value, current, crowdin_en, old_c, old_u
+              )
 
-              if not isinstance(value, str) or not value.strip():
+              if action == "missing" or action == "unchanged_crowdin":
                   continue
 
-              if value == current:
+              if action == "source_changed":
+                  print(f"Skipped changed or unverified source: {key}")
+                  skipped += 1
+                  continue
+
+              if action == "same":
                   next_c[key] = value
                   next_u[key] = value
                   continue
 
-              if value == old_c.get(key) or value == original:
-                  continue
-
-              if current != old_u.get(key):
-                  print(f"Skipped upstream conflict: {key}")
-                  skipped += 1
-                  continue
-
-              if tokens(value) != tokens(original):
+              if action == "placeholder_mismatch":
                   print(f"Skipped placeholder mismatch: {key}")
                   skipped += 1
                   continue
+
+              # A new Crowdin translation for unchanged source text wins
+              # over a competing upstream translation. Unchanged Crowdin
+              # entries never overwrite upstream-only edits.
+              if action == "prefer_crowdin":
+                  print(f"Resolved upstream conflict with Crowdin: {key}")
+                  conflicts_resolved += 1
 
               result[key] = value
               next_c[key] = value
@@ -216,13 +310,14 @@ jobs:
 
           assert upstream.keys() <= result.keys()
           output = json.dumps(
-              result, ensure_ascii=False, indent=2
+              result, ensure_ascii=False, indent=2, sort_keys=True
           ) + "\n"
           assert json.loads(output) == result
 
           print("JSON validation passed.")
           print(f"Added: {added}")
           print(f"Updated: {updated}")
+          print(f"Upstream conflicts resolved: {conflicts_resolved}")
           print(f"Skipped: {skipped}")
 
           if result == upstream and not opened:
