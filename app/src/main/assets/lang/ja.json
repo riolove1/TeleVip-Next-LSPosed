@@ -1,7 +1,5 @@
 {
   "Age": "経過年数",
-  "AllowNativeClientFeatures": "クライアントの内蔵機能と重複する設定を許可",
-  "AllowNativeClientFeaturesDesc": "Telegramクライアントに内蔵されている機能と重複するTeleVip Nextの設定を有効にできるようにします。両方を同時に有効にすると、機能が競合する場合があります。",
   "AlwaysShowDownloads": "ダウンロードボタンを常に表示",
   "AlwaysShowDownloadsDesc": "チャット一覧の上部バーにダウンロードアイコンを常に表示します。",
   "AlwaysShowProxy": "プロキシボタンを常に表示",
