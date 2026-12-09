@@ -169,56 +169,60 @@ jobs:
           upstream = read_json(base, JA)
           crowdin = read_json(export, JA)
 
-          def select_source_snapshot(crowdin, catalogs):
-              if not catalogs:
-                  raise ValueError("No Crowdin source revision available for this export.")
-              for ref, catalog in catalogs:
-                  if catalog.keys() == crowdin.keys():
-                      return ref, catalog, True
+          def track_translation_changes(keys, initial, revisions):
+              # Missing entries and untranslated fallbacks are not new translations.
+              last = {key: initial.get(key) for key in keys}
+              provenance = {}
+              for originals, translations in revisions:
+                  for key in keys:
+                      value = translations.get(key)
+                      original = originals.get(key) if originals is not None else None
+                      if not isinstance(value, str) or not value.strip() or value == original:
+                          continue
+                      if value != last.get(key):
+                          last[key] = value
+                          if original is None:
+                              provenance.pop(key, None)
+                          else:
+                              provenance[key] = (value, original)
+              return provenance
 
-              # A partial export may not have the same key set as any source
-              # revision. Only trust keys whose original is stable in history.
-              ref, newest = catalogs[0]
-              stable = {key: newest[key] for key in crowdin if key in newest}
-              for _, catalog in catalogs[1:]:
-                  stable = {
-                      key: value for key, value in stable.items()
-                      if key not in catalog or catalog[key] == value
-                  }
-              return ref, stable, False
+          def file_revisions(ref, path, reverse=False):
+              args = ["log", "--first-parent", "--format=%H%x09%ct"]
+              if reverse:
+                  args.append("--reverse")
+              rows = git(*args, ref, "--", path).splitlines()
+              return [(sha, int(ts)) for sha, ts in (row.split("\t") for row in rows)]
 
-          def source_for_export(source, export, crowdin):
-              # Crowdin only updates ja.json on its output branch, so en.json
-              # on that branch may be much older than the actual translation.
-              export_change = git(
-                  "log", "-1", "--first-parent", "--format=%H", export, "--", JA
-              )
-              if not export_change:
-                  raise ValueError("Crowdin translation history missing.")
-              exported_at = git("show", "-s", "--format=%cI", export_change)
-              revisions = git(
-                  "log", "--first-parent", "--format=%H",
-                  f"--before={exported_at}", source, "--", EN
-              ).splitlines()
+          def source_for_export(source, export, keys):
+              if not keys:
+                  return {}
+              # Only actual Japanese-file changes unique to the export branch count
+              # as translation edits; shared upstream history is not a Crowdin edit.
+              revisions = file_revisions(f"{source}..{export}", JA, reverse=True)
               if not revisions:
-                  raise ValueError("No Crowdin source revision available for this export.")
-              catalogs = []
-              for ref in revisions:
-                  catalog = read_json(ref, EN)
-                  catalogs.append((ref, catalog))
-                  if catalog.keys() == crowdin.keys():
-                      break
-              return select_source_snapshot(crowdin, catalogs)
+                  return {}
+              initial = read_json(f"{revisions[0][0]}^1", JA)
+              originals = file_revisions(source, EN)
+              cache = {}
 
-          source_ref, crowdin_en, exact_source = source_for_export(
-              source, export, crowdin
-          )
-          print(f"Crowdin source snapshot: {source_ref}")
-          print(f"Source key set matches export: {exact_source}")
-          print(f"Verified source strings: {len(crowdin_en)}")
-          print(f"Latest upstream strings: {len(en)}")
-          if not exact_source:
-              print("Partial export: using only stable source strings.")
+              def source_at(timestamp):
+                  # Use the newest source revision preceding each actual export.
+                  # A simultaneous source change is ambiguous: fail closed.
+                  for ref, changed_at in originals:
+                      if changed_at == timestamp:
+                          return None
+                      if changed_at < timestamp:
+                          if ref not in cache:
+                              cache[ref] = read_json(ref, EN)
+                          return cache[ref]
+                  return None
+
+              def catalogs():
+                  for ref, timestamp in revisions:
+                      yield source_at(timestamp), read_json(ref, JA)
+
+              return track_translation_changes(keys, initial, catalogs())
 
           def snapshot(head):
               if not state:
@@ -263,15 +267,17 @@ jobs:
               sequential = [part for part in parts if not re.match(r"%\d+\$", part)]
               return tuple(sequential), tuple(sorted(numbered))
 
-          def decision(key, original, value, current, crowdin_en, old_c, old_u):
+          def decision(key, original, value, current, latest_source, provenance, old_c, old_u):
               if not isinstance(value, str) or not value.strip():
                   return "missing"
-              if crowdin_en.get(key) != original:
-                  return "source_changed"
               if value == current:
                   return "same"
+              if latest_source.get(key) != original:
+                  return "source_changed"
               if value == old_c.get(key) or value == original:
                   return "unchanged_crowdin"
+              if provenance.get(key) != (value, original):
+                  return "source_unverified"
               if placeholder_signature(value) != placeholder_signature(original):
                   return "placeholder_mismatch"
               if current != old_u.get(key):
@@ -284,12 +290,63 @@ jobs:
           assert placeholder_signature("%1$s %2$s") != placeholder_signature("%1$s")
           assert placeholder_signature("%1$s") != placeholder_signature("%1$d")
           assert placeholder_signature("%1$s %1$s") != placeholder_signature("%1$s")
+          assert track_translation_changes({"k"}, {"k": "old ja"}, [
+              ({"k": "new en"}, {"k": "new ja"})
+          ]) == {"k": ("new ja", "new en")}
+          assert track_translation_changes({"k"}, {}, [
+              ({"k": "old en"}, {"k": "old ja"}),
+              ({"k": "new en"}, {}),
+              ({"k": "new en"}, {"k": "new en"}),
+              ({"k": "new en"}, {"k": "old ja"})
+          ]) == {"k": ("old ja", "old en")}
+          assert track_translation_changes({"k"}, {}, [
+              ({"k": "old en"}, {"k": "old ja"}),
+              ({"k": "new en"}, {}),
+              ({"k": "new en"}, {"k": "new ja"})
+          ]) == {"k": ("new ja", "new en")}
+          assert track_translation_changes({"k"}, {"k": "old ja"}, [
+              ({"k": "new en"}, {}),
+              ({"k": "new en"}, {"k": "old ja"})
+          ]) == {}
+          assert track_translation_changes({"k"}, {}, [
+              ({"k": "en"}, {"k": "ja"}), (None, {"k": "other ja"})
+          ]) == {}
           assert decision("k", "en", "new ja", "upstream ja",
-                          {"k": "en"}, {"k": "old ja"}, {"k": "old ja"}) == "prefer_crowdin"
+                          {"k": "en"}, {"k": ("new ja", "en")},
+                          {"k": "old ja"}, {"k": "old ja"}) == "prefer_crowdin"
           assert decision("k", "en", "old ja", "upstream ja",
-                          {"k": "en"}, {"k": "old ja"}, {"k": "old ja"}) == "unchanged_crowdin"
+                          {"k": "en"}, {}, {"k": "old ja"},
+                          {"k": "old ja"}) == "unchanged_crowdin"
           assert decision("k", "new en", "new ja", "upstream ja",
-                          {"k": "old en"}, {}, {}) == "source_changed"
+                          {"k": "old en"}, {}, {}, {}) == "source_changed"
+          assert decision("k", "new en", "old ja", "upstream ja",
+                          {"k": "new en"}, {"k": ("old ja", "old en")},
+                          {}, {}) == "source_unverified"
+          assert decision("k", "new en", "same ja", "same ja",
+                          {}, {}, {}, {}) == "same"
+          assert decision("k", "en %s", "ja %d", "upstream ja",
+                          {"k": "en %s"}, {"k": ("ja %d", "en %s")},
+                          {}, {}) == "placeholder_mismatch"
+          assert decision("k", "en %1$s %2$s", "ja %2$s %1$s", "upstream ja",
+                          {"k": "en %1$s %2$s"}, {"k": ("ja %2$s %1$s", "en %1$s %2$s")},
+                          {}, {"k": "upstream ja"}) == "update"
+
+          latest_source = read_json(source, EN)
+          # Only potentially new translations require historical provenance.
+          pending = {
+              key for key, value in crowdin.items()
+              if key in en and isinstance(value, str) and value.strip()
+              and latest_source.get(key) == en[key]
+              and value not in (upstream.get(key), old_c.get(key), en[key])
+          }
+          provenance = source_for_export(source, export, pending)
+          verified = sum(
+              provenance.get(key) == (crowdin[key], en[key]) for key in pending
+          )
+          print(f"Crowdin source snapshot: {source}")
+          print(f"Latest upstream strings: {len(en)}")
+          print(f"Crowdin export strings: {len(crowdin)}")
+          print(f"Verified pending translation sources: {verified}/{len(pending)}")
 
           result = dict(upstream)
           next_c = dict(old_c)
@@ -297,6 +354,7 @@ jobs:
 
           added = 0
           updated = 0
+          already_matches = 0
           conflicts_resolved = 0
           removed_keys = sorted(crowdin.keys() - en.keys())
           skipped = len(removed_keys)
@@ -307,18 +365,24 @@ jobs:
               value = crowdin.get(key)
               current = upstream.get(key)
               action = decision(
-                  key, original, value, current, crowdin_en, old_c, old_u
+                  key, original, value, current, latest_source, provenance, old_c, old_u
               )
 
               if action == "missing" or action == "unchanged_crowdin":
                   continue
 
               if action == "source_changed":
-                  print(f"Skipped changed or unverified source: {key}")
+                  print(f"Skipped changed or unsynced source: {key}")
+                  skipped += 1
+                  continue
+
+              if action == "source_unverified":
+                  print(f"Skipped unverified translation source: {key}")
                   skipped += 1
                   continue
 
               if action == "same":
+                  already_matches += 1
                   next_c[key] = value
                   next_u[key] = value
                   continue
@@ -355,6 +419,7 @@ jobs:
           print("JSON validation passed.")
           print(f"Added: {added}")
           print(f"Updated: {updated}")
+          print(f"Already matches upstream: {already_matches}")
           print(f"Upstream conflicts resolved: {conflicts_resolved}")
           print(f"Skipped: {skipped}")
 
